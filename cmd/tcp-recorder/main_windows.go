@@ -137,6 +137,7 @@ type application struct {
 	replayControl                 *recording.ReplayControl
 	replaySent, replayTotal       int64
 	pauseChanging                 bool
+	replayConnections             map[uint32]recording.ReplayConnectionStatus
 	updateNotice, updateProgress  uintptr
 	checkingUpdate                bool
 }
@@ -779,6 +780,7 @@ func (a *application) startReplay() {
 	a.replayControl = &recording.ReplayControl{}
 	opts.Control = a.replayControl
 	a.replaySent, a.replayTotal = 0, item.Bytes
+	a.replayConnections = map[uint32]recording.ReplayConnectionStatus{}
 	a.begin("replay", fmt.Sprintf("正在向 %s:%d 回放（%.1f 倍速）…", opts.Host, opts.Port, opts.Speed))
 	a.appendLog(fmt.Sprintf("开始回放 %s → %s:%d，%.1f 倍速。", item.Name, opts.Host, opts.Port, opts.Speed))
 	opts.Progress = func(n int64) {
@@ -787,6 +789,28 @@ func (a *application) startReplay() {
 				a.replaySent = n
 				a.paintReplayStatus()
 			}
+		})
+	}
+	opts.ConnectionStatus = func(status recording.ReplayConnectionStatus) {
+		a.post(func() {
+			if a.busy != "replay" || a.replayControl != opts.Control {
+				return
+			}
+			if status.Phase == "connected" || status.Phase == "closed" {
+				_, ok := a.replayConnections[status.Session]
+				delete(a.replayConnections, status.Session)
+				if status.Phase == "connected" && ok {
+					a.appendLog(fmt.Sprintf("连接 %d 已连接，从当前位置继续回放。", status.Session))
+				}
+			} else {
+				a.replayConnections[status.Session] = status
+				if status.Phase == "disconnected" {
+					a.appendLog(fmt.Sprintf("连接 %d 已断开，等待恢复：%s", status.Session, status.Detail))
+				} else if status.Phase == "retrying" && (status.Attempt == 1 || status.Attempt%10 == 0) {
+					a.appendLog(fmt.Sprintf("连接 %d 等待重连（第 %d 次）：%s", status.Session, status.Attempt, status.Detail))
+				}
+			}
+			a.paintReplayStatus()
 		})
 	}
 	go func() {

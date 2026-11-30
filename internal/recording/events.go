@@ -1,6 +1,7 @@
 package recording
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
@@ -81,42 +82,56 @@ func (r *EventReader) Next() (Event, error) {
 }
 
 func ValidateEvents(r io.Reader) error {
+	_, err := inspectEvents(context.Background(), r)
+	return err
+}
+
+// Count data events during the existing integrity pass, so a server closing
+// after the last payload does not start an unnecessary reconnect loop.
+func inspectEvents(ctx context.Context, r io.Reader) (map[uint32]int64, error) {
 	er, err := NewEventReader(r)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	counts := map[uint32]int64{}
 	sessions := map[uint32]bool{}
 	seen := map[uint32]bool{}
 	var previous int64
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		e, err := er.Next()
 		if err == io.EOF {
 			if len(sessions) != 0 {
-				return fmt.Errorf("回放文件缺少连接结束记录，文件可能未完整保存")
+				return nil, fmt.Errorf("回放文件缺少连接结束记录，文件可能未完整保存")
 			}
-			return nil
+			return counts, nil
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if e.OffsetNS < previous {
-			return fmt.Errorf("回放事件时间倒序")
+			return nil, fmt.Errorf("回放事件时间倒序")
 		}
 		previous = e.OffsetNS
 		switch e.Kind {
 		case Open:
 			if seen[e.Session] {
-				return fmt.Errorf("重复建立会话")
+				return nil, fmt.Errorf("重复建立会话")
 			}
 			sessions[e.Session] = true
 			seen[e.Session] = true
 		case Data:
 			if !sessions[e.Session] {
-				return fmt.Errorf("数据没有对应连接")
+				return nil, fmt.Errorf("数据没有对应连接")
+			}
+			if len(e.Payload) > 0 {
+				counts[e.Session]++
 			}
 		case Close:
 			if !sessions[e.Session] {
-				return fmt.Errorf("关闭了不存在的连接")
+				return nil, fmt.Errorf("关闭了不存在的连接")
 			}
 			delete(sessions, e.Session)
 		}

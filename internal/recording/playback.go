@@ -14,8 +14,9 @@ import (
 type ReplayControl struct {
 	mu               sync.RWMutex
 	changed          chan struct{}
-	anchor, pausedAt time.Time
-	pausedFor        time.Duration
+	anchor, frozenAt time.Time
+	frozenFor        time.Duration
+	holds            int
 	paused, active   bool
 	pausedSnapshot   atomic.Bool
 }
@@ -35,9 +36,9 @@ func (c *ReplayControl) start() error {
 	}
 	c.active = true
 	c.anchor = time.Now()
-	c.pausedFor = 0
+	c.frozenFor = 0
 	if c.paused {
-		c.pausedAt = c.anchor
+		c.frozenAt = c.anchor
 	}
 	c.signal()
 	return nil
@@ -56,7 +57,10 @@ func (c *ReplayControl) Pause() bool {
 	if c.paused {
 		return false
 	}
-	c.paused, c.pausedAt = true, time.Now()
+	if c.holds == 0 {
+		c.frozenAt = time.Now()
+	}
+	c.paused = true
 	c.pausedSnapshot.Store(true)
 	c.signal()
 	return true
@@ -68,8 +72,10 @@ func (c *ReplayControl) Resume() bool {
 	if !c.paused {
 		return false
 	}
-	c.pausedFor += time.Since(c.pausedAt)
 	c.paused = false
+	if c.holds == 0 {
+		c.frozenFor += time.Since(c.frozenAt)
+	}
 	c.pausedSnapshot.Store(false)
 	c.signal()
 	return true
@@ -83,8 +89,8 @@ func (c *ReplayControl) wait(ctx context.Context, offset time.Duration) error {
 			return err
 		}
 		c.mu.RLock()
-		paused, changed := c.paused, c.changed
-		delay := offset - time.Since(c.anchor) + c.pausedFor
+		paused, changed := c.paused || c.holds > 0, c.changed
+		delay := offset - time.Since(c.anchor) + c.frozenFor
 		c.mu.RUnlock()
 		if paused {
 			select {
@@ -117,7 +123,7 @@ func (c *ReplayControl) perform(ctx context.Context, offset time.Duration, fn fu
 			return err
 		}
 		c.mu.RLock()
-		if c.paused {
+		if c.paused || c.holds > 0 {
 			c.mu.RUnlock()
 			continue
 		}
@@ -128,5 +134,49 @@ func (c *ReplayControl) perform(ctx context.Context, offset time.Duration, fn fu
 		fn()
 		c.mu.RUnlock()
 		return nil
+	}
+}
+
+// A reconnect hold is independent of the user's pause. Count their union once,
+// and keep the shared timeline frozen until every reconnect has completed.
+func (c *ReplayControl) hold() func() {
+	c.mu.Lock()
+	if !c.paused && c.holds == 0 {
+		c.frozenAt = time.Now()
+	}
+	c.holds++
+	c.signal()
+	c.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			c.holds--
+			if !c.paused && c.holds == 0 {
+				c.frozenFor += time.Since(c.frozenAt)
+			}
+			c.signal()
+		})
+	}
+}
+
+// Connection recovery ignores other reconnect holds, but respects manual pause.
+func (c *ReplayControl) waitUnpaused(ctx context.Context) error {
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c.mu.RLock()
+		paused, changed := c.paused, c.changed
+		c.mu.RUnlock()
+		if !paused {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changed:
+		}
 	}
 }

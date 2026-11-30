@@ -307,12 +307,25 @@ func TestCorruptRecordingRejectedBeforeConnect(t *testing.T) {
 	}
 }
 
-func TestReplayConnectionFailureReported(t *testing.T) {
+func TestReplayUnavailableServerCanBeCanceled(t *testing.T) {
 	listener, port := startServer(t)
 	listener.Close()
 	r := writeRecording(t, []Event{{Kind: Open, Session: 0}, {Kind: Data, Session: 0, Payload: []byte("x")}, {Kind: Close, Session: 0}})
-	if err := Replay(context.Background(), r, ReplayOptions{Host: "127.0.0.1", Port: port, Speed: 1}); err == nil {
-		t.Fatal("connection failure hidden")
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	var statuses []ReplayConnectionStatus
+	err := Replay(ctx, r, ReplayOptions{Host: "127.0.0.1", Port: port, Speed: 1, ConnectionStatus: func(s ReplayConnectionStatus) { statuses = append(statuses, s) }})
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal(err)
+	}
+	found := false
+	for _, s := range statuses {
+		if s.Phase == "retrying" && s.Detail != "" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("connection failure not shown", statuses)
 	}
 }
 

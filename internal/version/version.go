@@ -1,4 +1,4 @@
 package version
 
-const Current = "1.4.1"
+const Current = "1.5.0"
 const Repository = "a8848504/position-tcp-recorder"

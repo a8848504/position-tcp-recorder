@@ -1,5 +1,11 @@
 # Verification
 
+## 1.5.0
+
+Added real TCP listener restart tests for restarting before continue, continuing before server startup, multiple independent reconnecting sessions, cancellation while both paused and reconnecting, and preserving the remaining timeline. A controlled Conn tests a partial Write returning both bytes and an error, so already-written prefixes are not replayed. The existing event integrity pass now counts remaining payload events and respects cancellation; closing after the final payload does not require reconnection.
+
+Reconnect retries have no fixed overall timeout; users can stop at any time. Successful writes are local transport acceptance, not business delivery acknowledgments. Actual field behavior still requires the target service's protocol and state handling.
+
 ## 1.4.1
 
 Automated checks cover TCP reassembly, binary payload preservation, multiple connections, CRC/event validation, cancellation, pause/resume timeline at original and double speed, no reconnect on pause, stop while paused, update version comparison, download progress, fallback, cancellation and SHA-256 failure.

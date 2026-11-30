@@ -16,11 +16,12 @@ import (
 )
 
 type ReplayOptions struct {
-	Host     string
-	Port     int
-	Speed    float64
-	Progress func(bytes int64)
-	Control  *ReplayControl
+	Host             string
+	Port             int
+	Speed            float64
+	Progress         func(bytes int64)
+	Control          *ReplayControl
+	ConnectionStatus func(ReplayConnectionStatus)
 }
 
 func ValidateReplay(options ReplayOptions) error {
@@ -49,7 +50,8 @@ func Replay(ctx context.Context, r Recording, options ReplayOptions) error {
 	}
 	defer f.Close()
 	// Validate before opening any network connection, including CRC and event order.
-	if err := ValidateEvents(bufio.NewReaderSize(f, 1024*1024)); err != nil {
+	counts, err := inspectEvents(ctx, bufio.NewReaderSize(f, 1024*1024))
+	if err != nil {
 		return err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
@@ -82,19 +84,23 @@ func Replay(ctx context.Context, r Recording, options ReplayOptions) error {
 		}
 		cancel()
 	}
+	var statusMu sync.Mutex
+	notify := func(status ReplayConnectionStatus) {
+		if options.ConnectionStatus != nil {
+			statusMu.Lock()
+			defer statusMu.Unlock()
+			options.ConnectionStatus(status)
+		}
+	}
 	startWorker := func(id uint32, queue chan Event) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			defer active.Add(-1)
-			var conn net.Conn
-			var stopClose func() bool
+			var session *replaySession
 			defer func() {
-				if stopClose != nil {
-					stopClose()
-				}
-				if conn != nil {
-					conn.Close()
+				if session != nil {
+					session.close()
 				}
 			}()
 			for {
@@ -108,58 +114,59 @@ func Replay(ctx context.Context, r Recording, options ReplayOptions) error {
 					}
 					event = item
 				}
-				keepGoing := false
-				err := control.perform(ctx, time.Duration(float64(event.OffsetNS)/options.Speed), func() {
-					switch event.Kind {
-					case Open:
-						dialer := net.Dialer{Timeout: 5 * time.Second}
-						var err error
-						conn, err = dialer.DialContext(ctx, "tcp", address)
-						if err != nil {
-							report(fmt.Errorf("连接 %d 无法连接 %s: %w", id, address, err))
-							return
-						}
-						stopClose = context.AfterFunc(ctx, func() { conn.Close() })
-						go func(c net.Conn) { _, _ = io.Copy(io.Discard, c) }(conn)
-					case Data:
-						if conn == nil {
-							report(fmt.Errorf("连接 %d 尚未建立", id))
-							return
-						}
-						if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-							report(err)
-							return
-						}
-						payload := event.Payload
-						for len(payload) > 0 {
-							n, err := conn.Write(payload)
-							if err != nil {
-								report(fmt.Errorf("连接 %d 发送失败，已发送 %d 字节: %w", id, sent.Load(), err))
-								return
-							}
-							if n == 0 {
-								report(io.ErrNoProgress)
-								return
-							}
-							payload = payload[n:]
-							sent.Add(int64(n))
-						}
-					case Close:
-						if tcp, ok := conn.(*net.TCPConn); ok {
-							_ = tcp.CloseWrite()
-						}
+				offset := time.Duration(float64(event.OffsetNS) / options.Speed)
+				switch event.Kind {
+				case Open:
+					if err := control.wait(ctx, offset); err != nil {
 						return
 					}
-					keepGoing = true
-				})
-				if err != nil || !keepGoing {
+					session = newReplaySession(ctx, control, address, id, counts[id], notify)
+				case Data:
+					if session == nil {
+						report(fmt.Errorf("连接 %d 尚未建立", id))
+						return
+					}
+					if len(event.Payload) == 0 {
+						if err := control.wait(ctx, offset); err != nil {
+							return
+						}
+						continue
+					}
+					if err := session.write(ctx, offset, event.Payload, &sent); err != nil {
+						return
+					}
+					session.dataSent()
+				case Close:
+					if err := control.wait(ctx, offset); err != nil {
+						return
+					}
 					return
 				}
 			}
 		}()
 	}
+	// Progress continues during long gaps, manual pause and connection recovery.
+	stopProgress, progressDone := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(progressDone)
+		if options.Progress == nil {
+			return
+		}
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopProgress:
+				return
+			case <-ticker.C:
+				options.Progress(sent.Load())
+			}
+		}
+	}()
+
 	var feedErr error
-	var lastProgress time.Time
 	for {
 		e, err := reader.Next()
 		if err == io.EOF {
@@ -202,10 +209,6 @@ func Replay(ctx context.Context, r Recording, options ReplayOptions) error {
 		if e.Kind == Close {
 			delete(workers, e.Session)
 		}
-		if options.Progress != nil && time.Since(lastProgress) >= 100*time.Millisecond {
-			options.Progress(sent.Load())
-			lastProgress = time.Now()
-		}
 	}
 	if feedErr != nil {
 		cancel()
@@ -214,6 +217,8 @@ func Replay(ctx context.Context, r Recording, options ReplayOptions) error {
 		close(q)
 	}
 	wg.Wait()
+	close(stopProgress)
+	<-progressDone
 	if options.Progress != nil {
 		options.Progress(sent.Load())
 	}
