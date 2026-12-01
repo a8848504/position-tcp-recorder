@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"unsafe"
@@ -34,7 +35,7 @@ func TestNativeTabsPreserveSelectionAndRequireSelectedRecord(t *testing.T) {
 	defer call("DestroyWindow", a.window)
 	a.makeUI()
 	visible := func(id int) bool { return call("GetWindowLongPtrW", a.controls[id], ^uintptr(15))&0x10000000 != 0 } // GWL_STYLE = -16
-	if send(a.controls[idTabs], 0x1304, 0, 0) != 2 || !visible(idStart) || visible(idReplay) {
+	if send(a.controls[idTabs], 0x1304, 0, 0) != 3 || !visible(idStart) || visible(idReplay) {
 		t.Fatal("capture tab not isolated")
 	}
 	if call("IsWindowEnabled", a.controls[idReport]) != 0 {
@@ -54,6 +55,18 @@ func TestNativeTabsPreserveSelectionAndRequireSelectedRecord(t *testing.T) {
 	if send(a.controls[idTabs], 0x130B, 0, 0) != 1 || visible(idStart) || visible(idReport) || !visible(idReplay) || !visible(idAnalyze) || a.selected() == nil || a.selected().ID != r.ID {
 		t.Fatal("tab switch lost isolation or selection")
 	}
+	a.selectPage(pageGateway)
+	if send(a.controls[idTabs], 0x130B, 0, 0) != 2 || !visible(idGatewayStart) || !visible(idGatewayList) || visible(idStart) || visible(idReplay) || visible(idList) || visible(idSelectedNote) || a.selected() == nil || a.selected().ID != r.ID {
+		t.Fatal("gateway tab lost isolation or recording selection")
+	}
+	if call("IsWindowEnabled", a.controls[idGatewayRecord]) == 0 || !strings.Contains(windowText(a.controls[242]), "5000") {
+		t.Fatal("selected recording not available for gateway analysis")
+	}
+	a.begin("capture", "capture in progress")
+	if call("IsWindowEnabled", a.controls[idGatewayStart]) != 0 || call("IsWindowEnabled", a.controls[idGatewayRecord]) != 0 {
+		t.Fatal("gateway analysis can overlap a running capture")
+	}
+	a.busy = ""
 	a.selectPage(pageCapture)
 	if !visible(idRolling) || visible(idHost) || !visible(idReport) {
 		t.Fatal("capture controls not restored")

@@ -5,6 +5,8 @@ import "unsafe"
 const (
 	pageCapture = 1
 	pageReplay  = 2
+	pageGateway = 3
+	pageLibrary = -1
 )
 
 type tabItem struct {
@@ -21,7 +23,7 @@ func (a *application) pageControl(page int, class, label string, style uint32, i
 }
 
 func (a *application) selectPage(page int) {
-	if page != pageCapture && page != pageReplay {
+	if page < pageCapture || page > pageGateway {
 		return
 	}
 	a.page = page
@@ -29,13 +31,14 @@ func (a *application) selectPage(page int) {
 	for _, w := range a.widgets {
 		if w.page != 0 {
 			show := uintptr(0)
-			if w.page == page {
+			if w.page == page || (w.page == pageLibrary && page != pageGateway) {
 				show = 5
 			}
 			call("ShowWindow", w.handle, show)
 		}
 	}
 	a.updateButtons()
+	a.gatewaySelectionLabel()
 }
 
 func (a *application) makeUI() {
@@ -43,7 +46,7 @@ func (a *application) makeUI() {
 	a.control("STATIC", "按模块操作：抓包负责保存，分析与回放由所选记录手动执行。", 0, 202, 22, 53, 640, 24)
 	a.makeUpdateUI()
 	tabs := a.control("SysTabControl32", "", 0x04010000, idTabs, 22, 86, 914, 36)
-	for i, name := range []string{"抓包", "回放"} {
+	for i, name := range []string{"抓包", "回放", "网关分析"} {
 		item := tabItem{Mask: 1, Text: wide(name)}
 		send(tabs, 0x133E, uintptr(i), uintptr(unsafe.Pointer(&item)))
 	}
@@ -85,11 +88,14 @@ func (a *application) makeUI() {
 	p("BUTTON", "暂停", 0x00010000, idPauseReplay, 406, 180, 128, 36)
 	p("BUTTON", "停止回放", 0x00010000, idStopReplay, 552, 180, 146, 36)
 	p("STATIC", "选择下方记录，先整理回放文件，再开始回放。支持暂停、继续及断线自动重连。", 0, 218, 34, 230, 878, 26)
-	a.control("STATIC", "录制列表", 0, 204, 34, 264, 182, 24)
-	a.control("BUTTON", "刷新", 0x00010000, idRefresh, 532, 254, 90, 28)
-	a.control("BUTTON", "打开目录", 0x00010000, idFolder, 634, 254, 130, 28)
-	a.control("BUTTON", "删除录制", 0x00010000, idDelete, 776, 254, 134, 28)
-	a.list = a.control("SysListView32", "", 0x0081000D, idList, 34, 292, 876, 164)
+	l := func(class, label string, style uint32, id, x, y, w, h int) uintptr {
+		return a.pageControl(pageLibrary, class, label, style, id, x, y, w, h)
+	}
+	l("STATIC", "录制列表", 0, 204, 34, 264, 182, 24)
+	l("BUTTON", "刷新", 0x00010000, idRefresh, 532, 254, 90, 28)
+	l("BUTTON", "打开目录", 0x00010000, idFolder, 634, 254, 130, 28)
+	l("BUTTON", "删除录制", 0x00010000, idDelete, 776, 254, 134, 28)
+	a.list = l("SysListView32", "", 0x0081000D, idList, 34, 292, 876, 164)
 	send(a.list, lvmFirst+54, 0, 0x00000020|0x00000001|0x00010000|0x00004000)
 	columns := []struct {
 		name  string
@@ -99,11 +105,11 @@ func (a *application) makeUI() {
 		column := listColumn{Mask: 7, Width: int32(a.px(c.width)), Text: wide(c.name), SubItem: int32(i)}
 		send(a.list, lvmFirst+97, uintptr(i), uintptr(unsafe.Pointer(&column)))
 	}
-	a.details = a.control("STATIC", "选择记录后，点击“分析报告”或切换到“回放”。", 0, 205, 34, 466, 876, 40)
-	a.control("STATIC", "所选备注", 0, 212, 34, 520, 74, 24)
-	selected := a.control("EDIT", "", 0x00810080, idSelectedNote, 112, 514, 624, 30)
+	a.details = l("STATIC", "选择记录后，点击“分析报告”或切换到“回放”。", 0, 205, 34, 466, 876, 40)
+	l("STATIC", "所选备注", 0, 212, 34, 520, 74, 24)
+	selected := l("EDIT", "", 0x00810080, idSelectedNote, 112, 514, 624, 30)
 	send(selected, 0x00C5, 1000, 0)
-	a.control("BUTTON", "保存备注", 0x00010000, idSaveNote, 752, 512, 158, 34)
+	l("BUTTON", "保存备注", 0x00010000, idSaveNote, 752, 512, 158, 34)
 	c("STATIC", "上报周期(秒)", 0, 213, 34, 570, 108, 24)
 	c("EDIT", "2", 0x00810080, idInterval, 146, 564, 68, 30)
 	c("STATIC", "设备 MAC", 0, 214, 234, 570, 78, 24)
@@ -113,6 +119,7 @@ func (a *application) makeUI() {
 	c("BUTTON", "分析报告", 0x00010000, idReport, 534, 604, 192, 32)
 	c("BUTTON", "停止分析", 0x00010000, idStopReport, 744, 604, 166, 32)
 	p("STATIC", "保存时不运行转换或分析。整理只生成所选记录的回放文件；HTML 报告在“抓包”页手动生成。", 0, 219, 34, 570, 876, 54)
+	a.makeGatewayUI()
 	a.status = a.control("STATIC", "正在准备内置组件…", 0, 209, 22, 658, 914, 44)
 	a.logBox = a.control("EDIT", "", 0x00A108C4, 210, 22, 708, 914, 50)
 	a.selectPage(pageCapture)

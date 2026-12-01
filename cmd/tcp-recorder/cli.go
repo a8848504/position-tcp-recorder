@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"positioning/tcp-recorder/internal/analysis"
+	"positioning/tcp-recorder/internal/gateway"
 	"positioning/tcp-recorder/internal/recording"
 	"positioning/tcp-recorder/internal/version"
 	"strconv"
@@ -19,6 +20,20 @@ func runCLI() bool {
 	}
 	if os.Args[1] == "--version" {
 		fmt.Println("PositionTCP " + version.Current)
+		return true
+	}
+	if os.Args[1] == "--gateway" && len(os.Args) == 4 {
+		port, err := strconv.Atoi(os.Args[3])
+		if err != nil || recording.ValidatePort(port) != nil {
+			fmt.Fprintln(os.Stderr, "Invalid gateway server port")
+			os.Exit(1)
+		}
+		sample, err := gateway.ReadFiles(context.Background(), []string{os.Args[2]}, uint16(port), nil, nil)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		_ = json.NewEncoder(os.Stdout).Encode(sample.Report)
 		return true
 	}
 	if os.Args[1] == "--analyze" && len(os.Args) == 5 {
@@ -91,7 +106,7 @@ func runCLI() bool {
 		_ = json.NewEncoder(os.Stdout).Encode(map[string]any{"html": report.HTMLPath, "devices": report.DeviceCount, "inner_frames": report.InnerValid, "tcp_gaps": report.TCPGaps})
 		return true
 	}
-	fmt.Fprintln(os.Stderr, "Usage: --version | --analyze <tshark> <capture.pcapng> <server-port> | --report <tshark> <capture.pcapng> <server-port> [period-seconds] [output-directory] [mac1,mac2,...]")
+	fmt.Fprintln(os.Stderr, "Usage: --version | --gateway <capture.pcapng> <server-port> | --analyze <tshark> <capture.pcapng> <server-port> | --report <tshark> <capture.pcapng> <server-port> [period-seconds] [output-directory] [mac1,mac2,...]")
 	os.Exit(2)
 	return true
 }

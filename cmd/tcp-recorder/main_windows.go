@@ -9,6 +9,7 @@ import (
 	"positioning/tcp-recorder/internal/analysis"
 	"positioning/tcp-recorder/internal/bundle"
 	"positioning/tcp-recorder/internal/capture"
+	"positioning/tcp-recorder/internal/gateway"
 	"positioning/tcp-recorder/internal/recording"
 	"positioning/tcp-recorder/internal/version"
 	"runtime"
@@ -36,35 +37,43 @@ var (
 )
 
 const (
-	idCapturePort  = 101
-	idStart        = 102
-	idStop         = 103
-	idEngine       = 104
-	idRefresh      = 105
-	idFolder       = 106
-	idList         = 107
-	idHost         = 108
-	idTargetPort   = 109
-	idSpeed        = 110
-	idReplay       = 111
-	idStopReplay   = 112
-	idAnalyze      = 113
-	idCaptureNote  = 114
-	idSelectedNote = 115
-	idSaveNote     = 116
-	idDelete       = 117
-	idReport       = 118
-	idInterval     = 119
-	idMACs         = 120
-	idPauseReplay  = 121
-	idUpdate       = 122
-	idCancelUpdate = 123
-	idRolling      = 124
-	idRollMinutes  = 125
-	idTabs         = 126
-	idStopReport   = 127
-	wmApp          = 0x8001
-	lvmFirst       = 0x1000
+	idCapturePort    = 101
+	idStart          = 102
+	idStop           = 103
+	idEngine         = 104
+	idRefresh        = 105
+	idFolder         = 106
+	idList           = 107
+	idHost           = 108
+	idTargetPort     = 109
+	idSpeed          = 110
+	idReplay         = 111
+	idStopReplay     = 112
+	idAnalyze        = 113
+	idCaptureNote    = 114
+	idSelectedNote   = 115
+	idSaveNote       = 116
+	idDelete         = 117
+	idReport         = 118
+	idInterval       = 119
+	idMACs           = 120
+	idPauseReplay    = 121
+	idUpdate         = 122
+	idCancelUpdate   = 123
+	idRolling        = 124
+	idRollMinutes    = 125
+	idTabs           = 126
+	idStopReport     = 127
+	idGatewayPort    = 130
+	idGatewaySeconds = 131
+	idGatewayMode    = 132
+	idGatewayStart   = 133
+	idGatewayStop    = 134
+	idGatewayChoose  = 135
+	idGatewayRecord  = 136
+	idGatewayList    = 137
+	wmApp            = 0x8001
+	lvmFirst         = 0x1000
 )
 
 type windowClass struct {
@@ -148,6 +157,12 @@ type application struct {
 	page                          int
 	rollInterval                  time.Duration
 	captureStopRequested          bool
+	gatewayList                   uintptr
+	gatewayRows                   []gatewayRow
+	gatewaySample                 *gateway.Sample
+	gatewayStop                   chan struct{}
+	gatewayStopRequested          bool
+	rawFrameView                  gatewayRow
 }
 
 func wide(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
@@ -254,6 +269,7 @@ func (a *application) updateButtons() {
 	for _, id := range []int{idCapturePort, idEngine, idHost, idTargetPort, idSpeed, idCaptureNote, idInterval, idMACs, idRolling} {
 		enabled(a.controls[id], a.busy == "")
 	}
+	a.updateGatewayButtons(idle, selected)
 	enabled(a.controls[idRollMinutes], a.busy == "" && send(a.controls[idRolling], 0x00F0, 0, 0) == 1)
 }
 
@@ -330,6 +346,7 @@ func (a *application) refresh() {
 }
 
 func (a *application) selectionChanged() {
+	defer a.gatewaySelectionLabel()
 	r := a.selected()
 	if r == nil {
 		text(a.details, "选择一条录制后可分析报告或回放。")
@@ -836,6 +853,11 @@ func (a *application) close() {
 		switch a.busy {
 		case "capture":
 			a.stopCapture()
+		case "gateway-sampling", "gateway-processing", "gateway-live":
+			a.stopGateway()
+			if a.cancel != nil {
+				a.cancel()
+			}
 		case "replay", "report", "update", "checking-update":
 			a.cancel()
 		}
@@ -859,6 +881,19 @@ func windowProcedure(window uintptr, msg uint32, w, l uintptr) uintptr {
 			}
 		case 0x0111:
 			switch int(w & 0xffff) {
+			case idGatewayStart:
+				if a.busy == "" {
+					a.startGatewaySample()
+				}
+			case idGatewayStop:
+				a.stopGateway()
+			case idGatewayChoose:
+				a.selectPage(pageCapture)
+				call("SetFocus", a.list)
+			case idGatewayRecord:
+				if a.busy == "" {
+					a.analyzeGatewayRecording()
+				}
 			case idRolling:
 				a.updateButtons()
 			case idStart:
@@ -922,6 +957,9 @@ func windowProcedure(window uintptr, msg uint32, w, l uintptr) uintptr {
 			if ok != 0 && h.ID == idTabs && h.Code == ^uint32(550) {
 				a.selectPage(int(send(a.controls[idTabs], 0x130B, 0, 0)) + 1)
 				return 0
+			}
+			if ok != 0 && h.ID == idGatewayList {
+				return a.gatewayNotify(h, l)
 			}
 			if ok != 0 && h.ID == idList && h.Code == 0xffffff9b && !a.rebuildingList {
 				var change listNotification
