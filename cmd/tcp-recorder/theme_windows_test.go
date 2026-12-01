@@ -66,6 +66,8 @@ func TestNativeThemeRendering(t *testing.T) {
 	defer call("UnregisterClassW", uintptr(unsafe.Pointer(name)), instance)
 	for _, scale := range []float64{1, 0.85} {
 		t.Run(fmt.Sprintf("%.0f-percent", 100*scale), func(t *testing.T) {
+			runtime.LockOSThread()
+			defer runtime.UnlockOSThread()
 			a := &application{instance: instance, scale: scale, controls: map[int]uintptr{}, queue: make(chan func(), 100), tools: "test", root: t.TempDir()}
 			a.colors = defaultPalette()
 			a.fonts = a.newFonts()

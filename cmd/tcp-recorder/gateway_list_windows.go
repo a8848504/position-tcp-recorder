@@ -151,6 +151,9 @@ func (a *application) gatewayDetails() {
 }
 
 func (a *application) drawGatewayList(draw *listCustomDraw) uintptr {
+	if a.colors.highContrast {
+		return 0
+	} // Leave system contrast colors to the list view.
 	switch draw.stage {
 	case 1, 0x10001:
 		return 0x20

@@ -15,6 +15,7 @@ type desktopPalette struct {
 	canvas, surface, ink, muted, line, disabled, disabledInk colorRef
 	header, headerInk, headerMuted, console, consoleInk      colorRef
 	accentInk, alert, alertTint, notice, status, statusInk   colorRef
+	highContrast                                             bool
 	modes                                                    [3]modeColors
 }
 
@@ -45,7 +46,7 @@ func (a *application) refreshPalette() {
 	bg, fg, highlight, onHighlight := system(5), system(8), system(13), system(14)
 	mode := modeColors{highlight, bg}
 	a.colors = desktopPalette{
-		canvas: bg, surface: bg, ink: fg, muted: fg, line: fg, disabled: bg, disabledInk: system(17),
+		highContrast: true, canvas: bg, surface: bg, ink: fg, muted: fg, line: fg, disabled: bg, disabledInk: system(17),
 		header: bg, headerInk: fg, headerMuted: fg, console: bg, consoleInk: fg, accentInk: onHighlight,
 		alert: fg, alertTint: bg, notice: fg, status: bg, statusInk: fg, modes: [3]modeColors{mode, mode, mode},
 	}
@@ -217,6 +218,12 @@ func (a *application) drawControl(address uintptr) uintptr {
 	ok, _, _ := kernel32.NewProc("ReadProcessMemory").Call(^uintptr(0), address, uintptr(unsafe.Pointer(&d)), unsafe.Sizeof(d), 0)
 	if ok == 0 || (d.kind != 4 && d.kind != 5) {
 		return 0
+	}
+	// WM_DRAWITEM lends the parent's DC. Restore its complete state, including
+	// text/background modes and stock brush colors, before returning it.
+	saved, _, _ := gdi32.NewProc("SaveDC").Call(d.dc)
+	if saved != 0 {
+		defer gdi32.NewProc("RestoreDC").Call(d.dc, saved)
 	}
 	p := a.colors
 	foreground, face, edge := p.ink, p.surface, p.line

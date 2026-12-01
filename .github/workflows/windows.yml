@@ -15,6 +15,8 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version-file: go.mod
+      - name: Apply the shipping Win32 manifest for native UI tests
+        run: go run github.com/akavel/rsrc@v0.10.2 -arch amd64 -manifest cmd/tcp-recorder/app.manifest -o cmd/tcp-recorder/resource_windows_amd64.syso
       - run: go test -race -count=1 ./...
         env:
           POSITION_TCP_UI_PREVIEWS: ${{ runner.temp }}/ui-previews
