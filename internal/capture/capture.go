@@ -36,6 +36,7 @@ type Handle struct {
 	live         *LiveMonitor
 	rawDirectory string
 	published    map[string]bool
+	runner       executor
 }
 
 func command(ctx context.Context, path string, args ...string) *exec.Cmd {
@@ -327,7 +328,7 @@ func (h *Handle) stop(ctx context.Context) (resultErr error) {
 		var output string
 		err := processingStage(r.Directory, "Windows 停止系统抓包", h.log, func() error {
 			var err error
-			output, err = run(ctx, systemTool("netsh.exe"), "trace", "stop")
+			output, err = h.execute(ctx, systemTool("netsh.exe"), "trace", "stop")
 			return err
 		})
 		_ = os.WriteFile(filepath.Join(r.Directory, "capture-stop.log"), []byte(output), 0600)
@@ -335,18 +336,18 @@ func (h *Handle) stop(ctx context.Context) (resultErr error) {
 			return fmt.Errorf("停止系统兼容抓包: %w", err)
 		}
 		h.owned = false
-		collectNetshDiagnostics(ctx, r.Directory, r.Port, run)
+		collectNetshDiagnostics(ctx, r.Directory, r.Port, h.execute)
 		return h.saveRaw()
 	}
 	if h.config.Engine == "pktmon" {
 		tool := systemTool("pktmon.exe")
-		output, err := run(ctx, tool, "stop")
+		output, err := h.execute(ctx, tool, "stop")
 		_ = os.WriteFile(filepath.Join(r.Directory, "capture-stop.log"), []byte(output), 0600)
 		if err != nil {
 			return fmt.Errorf("停止系统抓包失败: %w", err)
 		}
 		h.owned = false
-		if _, err := run(ctx, tool, "filter", "remove", h.filter); err != nil {
+		if _, err := h.execute(ctx, tool, "filter", "remove", h.filter); err != nil {
 			r.Warnings = append(r.Warnings, "本工具的抓包筛选规则未清理："+err.Error())
 		}
 
@@ -377,4 +378,11 @@ func (h *Handle) stop(ctx context.Context) (resultErr error) {
 		h.owned = false
 	}
 	return h.saveRaw()
+}
+
+func (h *Handle) execute(ctx context.Context, tool string, args ...string) (string, error) {
+	if h.runner != nil {
+		return h.runner(ctx, tool, args...)
+	}
+	return run(ctx, tool, args...)
 }

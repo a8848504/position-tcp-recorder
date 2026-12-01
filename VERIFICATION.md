@@ -1,5 +1,11 @@
 # Verification
 
+## 1.6.0
+
+Saving and rolling now only commit raw capture files and manifests. Converter, mergecap, TCP reassembly and report generation are only reached through explicit selected-record actions. Tests cover keeping the active collector while publishing closed files, preserving historical segments, natural file ordering, raw-save-only behavior, and ownership after a failed switch.
+
+Opt-in Windows tests exercise real Netsh and Pktmon sessions and rotate their ETL output without restarting the session. Native Win32 tests verify tab isolation, selection preservation and disabled analysis without a selection. System rotation does not imply lossless hardware capture; file boundaries, ETW packet loss and target Windows versions still require field acceptance.
+
 ## 1.5.0
 
 Added real TCP listener restart tests for restarting before continue, continuing before server startup, multiple independent reconnecting sessions, cancellation while both paused and reconnecting, and preserving the remaining timeline. A controlled Conn tests a partial Write returning both bytes and an error, so already-written prefixes are not replayed. The existing event integrity pass now counts remaining payload events and respects cancellation; closing after the final payload does not require reconnection.

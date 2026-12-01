@@ -54,7 +54,7 @@ func TestRollSavesRawWithoutAnalysisOrRestartingCollector(t *testing.T) {
 func TestFailedRollKeepsControlOfOriginalCapture(t *testing.T) {
 	root := t.TempDir()
 	r, _ := recording.New(root, 5000, "pktmon")
-	h := &Handle{Recording: r, owned: true, config: Config{Engine: "pktmon", Root: root, Port: 5000, RollInterval: time.Minute}}
+	h := &Handle{Recording: r, owned: true, rawDirectory: r.Directory, config: Config{Engine: "pktmon", Root: root, Port: 5000, RollInterval: time.Minute}}
 	next, err := h.rollUsing(context.Background(), func(string, string) error { return os.ErrPermission })
 	if err == nil || next != nil || !h.Active() {
 		t.Fatal("failed switch lost ownership", next, err)
@@ -116,5 +116,47 @@ func TestRawSavePreservesOriginalAndCanBePreparedLater(t *testing.T) {
 		if strings.HasPrefix(e.Name(), "analysis-") {
 			t.Fatal("automatic report", e.Name())
 		}
+	}
+}
+
+func TestStopDoesNotLaunchConversionOrAnalysis(t *testing.T) {
+	for _, engine := range []string{"netsh", "pktmon"} {
+		t.Run(engine, func(t *testing.T) {
+			r, _ := recording.New(t.TempDir(), 5000, engine)
+			os.WriteFile(filepath.Join(r.Directory, "capture.etl"), []byte("original trace"), 0600)
+			h := &Handle{Recording: r, owned: true, rawDirectory: r.Directory, config: Config{Engine: engine, Port: 5000, Tools: "does-not-exist"}}
+			var calls []string
+			h.runner = func(_ context.Context, tool string, args ...string) (string, error) {
+				calls = append(calls, filepath.Base(tool)+" "+strings.Join(args, " "))
+				if strings.Contains(strings.ToLower(tool), "tshark") || strings.Contains(tool, "etl2pcapng") || strings.Contains(tool, "mergecap") {
+					t.Fatal("automatic analysis", tool)
+				}
+				return "stopped", nil
+			}
+			if err := h.Stop(context.Background()); err != nil {
+				t.Fatal(err, calls)
+			}
+			if h.Active() || r.Status != "saved" || len(r.RawFiles) != 1 || len(r.CaptureFiles) != 0 {
+				t.Fatal(r)
+			}
+			if _, err := os.Stat(filepath.Join(r.Directory, "events.tcr")); !os.IsNotExist(err) {
+				t.Fatal("built replay at save")
+			}
+		})
+	}
+}
+
+func TestPktmonPartNumbersSortNaturally(t *testing.T) {
+	r, _ := recording.New(t.TempDir(), 5000, "pktmon")
+	for _, n := range []string{"capture1.etl", "capture2.etl", "capture10.etl"} {
+		os.WriteFile(filepath.Join(r.Directory, n), []byte("raw"), 0600)
+	}
+	h := &Handle{Recording: r, rawDirectory: r.Directory, config: Config{Engine: "pktmon"}}
+	files, err := h.rawFiles()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Base(files[2]) != "capture10.etl" || filepath.Base(files[1]) != "capture2.etl" {
+		t.Fatal(files)
 	}
 }

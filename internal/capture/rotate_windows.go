@@ -77,10 +77,23 @@ func rotateSystemTrace(directory, nextDirectory string) error {
 		return fmt.Errorf("找不到本工具拥有的系统抓包输出会话，当前抓包继续运行")
 	}
 	name := traceString(owned, owned.Props.NameOffset)
-	filename := "capture.etl"
+	logger, err := syscall.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
 	if owned.Props.Mode&0x8 != 0 {
-		filename = "capture%d.etl"
-	} // EVENT_TRACE_FILE_MODE_NEWFILE
+		// NEWFILE loggers (Pktmon multi-file) require INCREMENT_FILE. Updating
+		// their filename is rejected by Windows; the provider keeps running.
+		update := newTraceBuffer()
+		update.Props.Wnode.GUID = owned.Props.Wnode.GUID
+		update.Props.FileOffset = 0
+		code, _, _ = advapi.NewProc("ControlTraceW").Call(0, uintptr(unsafe.Pointer(logger)), uintptr(unsafe.Pointer(&update.Props)), 4)
+		if code != 0 {
+			return fmt.Errorf("系统抓包滚动文件失败，当前段继续录制: %w", syscall.Errno(code))
+		}
+		return nil
+	}
+	filename := "capture.etl"
 	path := filepath.Join(nextDirectory, filename)
 	encoded, err := syscall.UTF16FromString(path)
 	if err != nil || len(encoded) > 1024 {
@@ -93,10 +106,6 @@ func rotateSystemTrace(directory, nextDirectory string) error {
 	update.Props.MaximumFileSize = owned.Props.MaximumFileSize
 	update.Props.EnableFlags = owned.Props.EnableFlags
 	copy(update.File[:], encoded)
-	logger, err := syscall.UTF16PtrFromString(name)
-	if err != nil {
-		return err
-	}
 	code, _, _ = advapi.NewProc("ControlTraceW").Call(0, uintptr(unsafe.Pointer(logger)), uintptr(unsafe.Pointer(&update.Props)), 2) // UPDATE
 	if code != 0 {
 		return fmt.Errorf("系统抓包切换输出失败，当前段继续录制: %w", syscall.Errno(code))

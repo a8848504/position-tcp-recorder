@@ -59,6 +59,10 @@ const (
 	idPauseReplay  = 121
 	idUpdate       = 122
 	idCancelUpdate = 123
+	idRolling      = 124
+	idRollMinutes  = 125
+	idTabs         = 126
+	idStopReport   = 127
 	wmApp          = 0x8001
 	lvmFirst       = 0x1000
 )
@@ -113,6 +117,7 @@ type listItem struct {
 type widget struct {
 	handle     uintptr
 	x, y, w, h int
+	page       int
 }
 
 type application struct {
@@ -140,6 +145,9 @@ type application struct {
 	replayConnections             map[uint32]recording.ReplayConnectionStatus
 	updateNotice, updateProgress  uintptr
 	checkingUpdate                bool
+	page                          int
+	rollInterval                  time.Duration
+	captureStopRequested          bool
 }
 
 func wide(s string) *uint16 { p, _ := syscall.UTF16PtrFromString(s); return p }
@@ -186,7 +194,7 @@ func (a *application) log(value string) { a.post(func() { a.appendLog(value) }) 
 func (a *application) captureProgress(value string) {
 	a.post(func() {
 		a.appendLog(value)
-		if a.busy == "preparing" {
+		if a.busy == "preparing" || a.busy == "report" || a.busy == "rolling" {
 			text(a.status, value)
 		}
 	})
@@ -205,69 +213,8 @@ func (a *application) control(class, label string, style uint32, id, x, y, w, h 
 	control, _, _ := createWindow.Call(0, uintptr(unsafe.Pointer(wide(class))), uintptr(unsafe.Pointer(wide(label))), uintptr(style|0x50000000), uintptr(a.px(x)), uintptr(a.px(y)), uintptr(a.px(w)), uintptr(a.px(h)), a.window, uintptr(id), a.instance, 0)
 	send(control, 0x0030, a.font, 1)
 	a.controls[id] = control
-	a.widgets = append(a.widgets, widget{control, x, y, w, h})
+	a.widgets = append(a.widgets, widget{handle: control, x: x, y: y, w: w, h: h})
 	return control
-}
-
-func (a *application) makeUI() {
-	a.control("STATIC", "定位系统 TCP 录制与回放", 0, 201, 22, 16, 420, 30)
-	a.control("STATIC", "在定位服务所在电脑录制；定位程序保持运行。回放时请选择测试环境。", 0, 202, 22, 53, 640, 24)
-	a.makeUpdateUI()
-	a.control("STATIC", "接收端口", 0, 203, 22, 96, 78, 24)
-	a.control("EDIT", "9000", 0x00810080, idCapturePort, 104, 91, 92, 30)
-	engine := a.control("COMBOBOX", "", 0x00210003, idEngine, 212, 91, 224, 180)
-	for _, s := range []string{"系统免安装（推荐）", "Wireshark（已有 Npcap）"} {
-		send(engine, 0x0143, 0, uintptr(unsafe.Pointer(wide(s))))
-	}
-	send(engine, 0x014E, 0, 0)
-	a.control("BUTTON", "开始抓包", 0x00010000, idStart, 454, 89, 126, 34)
-	a.control("BUTTON", "结束抓包并保存", 0x00010000, idStop, 594, 89, 160, 34)
-	a.control("BUTTON", "打开录制目录", 0x00010000, idFolder, 770, 89, 166, 34)
-	a.control("STATIC", "本次备注", 0, 211, 22, 138, 78, 24)
-	note := a.control("EDIT", "", 0x00810080, idCaptureNote, 104, 132, 832, 30)
-	send(note, 0x00C5, 1000, 0)
-	a.control("STATIC", "抓包列表", 0, 204, 22, 181, 150, 25)
-	a.control("STATIC", "上报周期(秒)", 0, 213, 190, 180, 98, 24)
-	a.control("EDIT", "2", 0x00810080, idInterval, 292, 174, 62, 30)
-	a.control("BUTTON", "刷新", 0x00010000, idRefresh, 366, 174, 110, 30)
-	a.control("BUTTON", "重新整理", 0x00010000, idAnalyze, 486, 174, 112, 30)
-	a.control("BUTTON", "分析报告", 0x00010000, idReport, 610, 174, 176, 30)
-	a.control("BUTTON", "删除录制", 0x00010000, idDelete, 798, 174, 138, 30)
-	a.control("STATIC", "设备 MAC", 0, 214, 22, 222, 78, 24)
-	macs := a.control("EDIT", "", 0x00810080, idMACs, 104, 216, 832, 30)
-	send(macs, 0x00C5, 4096, 0)
-	a.control("STATIC", "多个 MAC 用逗号、分号或空格分隔；与报告中的“设备 ID”一致；留空分析全部。", 0, 215, 22, 252, 914, 24)
-	a.list = a.control("SysListView32", "", 0x0081000D, idList, 22, 284, 914, 160)
-	send(a.list, lvmFirst+54, 0, 0x00000020|0x00000001|0x00010000|0x00004000)
-	columns := []struct {
-		name  string
-		width int
-	}{{"录制时间", 170}, {"端口", 52}, {"时长", 70}, {"上报数据", 120}, {"连接数", 60}, {"状态", 150}, {"备注", 250}}
-	for i, c := range columns {
-		column := listColumn{Mask: 0x0001 | 0x0002 | 0x0004, Width: int32(a.px(c.width)), Text: wide(c.name), SubItem: int32(i)}
-		send(a.list, lvmFirst+97, uintptr(i), uintptr(unsafe.Pointer(&column)))
-	}
-	a.details = a.control("STATIC", "选择一条录制后可分析报告或回放。", 0, 205, 22, 454, 914, 42)
-	a.control("STATIC", "所选备注", 0, 212, 22, 515, 78, 24)
-	selectedNote := a.control("EDIT", "", 0x00810080, idSelectedNote, 104, 508, 658, 30)
-	send(selectedNote, 0x00C5, 1000, 0)
-	a.control("BUTTON", "保存备注", 0x00010000, idSaveNote, 772, 506, 164, 34)
-	a.control("STATIC", "目标 IP", 0, 206, 22, 569, 72, 24)
-	a.control("EDIT", "127.0.0.1", 0x00810080, idHost, 100, 562, 214, 32)
-	a.control("STATIC", "端口", 0, 207, 334, 569, 42, 24)
-	a.control("EDIT", "9000", 0x00810080, idTargetPort, 382, 562, 88, 32)
-	a.control("STATIC", "倍速", 0, 208, 490, 569, 42, 24)
-	speed := a.control("COMBOBOX", "", 0x00210003, idSpeed, 538, 562, 94, 150)
-	for _, s := range []string{"0.5", "1", "2", "5"} {
-		send(speed, 0x0143, 0, uintptr(unsafe.Pointer(wide(s))))
-	}
-	send(speed, 0x014E, 1, 0)
-	a.control("BUTTON", "开始回放", 0x00010000, idReplay, 650, 560, 88, 36)
-	a.control("BUTTON", "暂停", 0x00010000, idPauseReplay, 746, 560, 88, 36)
-	a.control("BUTTON", "停止回放", 0x00010000, idStopReplay, 842, 560, 94, 36)
-	a.status = a.control("STATIC", "正在准备内置组件…", 0, 209, 22, 606, 914, 44)
-	a.logBox = a.control("EDIT", "", 0x00A108C4, 210, 22, 656, 914, 82)
-	a.updateButtons()
 }
 
 func (a *application) selected() *recording.Recording {
@@ -282,7 +229,7 @@ func (a *application) updateButtons() {
 	idle := a.busy == "" && a.tools != ""
 	selected := a.selected()
 	enabled(a.controls[idStart], idle)
-	enabled(a.controls[idStop], a.busy == "capture")
+	enabled(a.controls[idStop], (a.busy == "capture" || a.busy == "rolling") && !a.captureStopRequested)
 	enabled(a.controls[idReplay], idle && selected != nil && selected.Status == "ready")
 	enabled(a.controls[idPauseReplay], a.busy == "replay" && !a.pauseChanging)
 	if a.replayControl != nil && a.replayControl.Paused() {
@@ -291,21 +238,23 @@ func (a *application) updateButtons() {
 		text(a.controls[idPauseReplay], "暂停")
 	}
 	enabled(a.controls[idUpdate], a.busy == "" && !a.checkingUpdate)
-	enabled(a.controls[idStopReplay], a.busy == "replay" || a.busy == "report")
+	enabled(a.controls[idStopReplay], a.busy == "replay")
+	enabled(a.controls[idStopReport], a.busy == "report")
 	if a.busy == "report" {
 		text(a.controls[idStopReplay], "停止分析")
 	} else {
 		text(a.controls[idStopReplay], "停止回放")
 	}
 	enabled(a.controls[idAnalyze], idle && selected != nil && capture.CanPrepare(*selected))
-	enabled(a.controls[idReport], idle && selected != nil && len(selected.CaptureFiles) > 0)
+	enabled(a.controls[idReport], idle && selected != nil && capture.CanPrepare(*selected))
 	enabled(a.controls[idDelete], a.busy == "" && selected != nil)
 	noteEditable := selected != nil && (a.busy == "" || a.busy == "capture")
 	enabled(a.controls[idSelectedNote], noteEditable)
 	enabled(a.controls[idSaveNote], noteEditable)
-	for _, id := range []int{idCapturePort, idEngine, idHost, idTargetPort, idSpeed, idCaptureNote, idInterval, idMACs} {
+	for _, id := range []int{idCapturePort, idEngine, idHost, idTargetPort, idSpeed, idCaptureNote, idInterval, idMACs, idRolling} {
 		enabled(a.controls[id], a.busy == "")
 	}
+	enabled(a.controls[idRollMinutes], a.busy == "" && send(a.controls[idRolling], 0x00F0, 0, 0) == 1)
 }
 
 func statusLabel(r recording.Recording) string {
@@ -317,8 +266,10 @@ func statusLabel(r recording.Recording) string {
 		return "可回放"
 	case "capturing":
 		return "录制中 / 尚未保存"
+	case "saved":
+		return "已保存 / 待手动处理"
 	case "preparing":
-		return "待完成分析"
+		return "待完成整理"
 	default:
 		return "未完成 / 查看详情"
 	}
@@ -347,7 +298,16 @@ func (a *application) refresh() {
 	a.rebuildingList = true
 	send(a.list, lvmFirst+9, 0, 0)
 	for i, r := range items {
-		values := []string{r.Started.Format("2006-01-02 15:04:05"), strconv.Itoa(r.Port), fmt.Sprintf("%.1f 秒", float64(r.DurationNS)/1e9), sizeLabel(r.Bytes), strconv.Itoa(len(r.Sessions)), statusLabel(r), r.Note}
+		name := r.Started.Format("2006-01-02 15:04:05")
+		if r.Segment > 0 {
+			name += fmt.Sprintf(" · 第 %d 段", r.Segment)
+		}
+		bytes, connections := "原始 "+sizeLabel(r.RawBytes), "—"
+		if r.Status == "ready" {
+			bytes = sizeLabel(r.Bytes)
+			connections = strconv.Itoa(len(r.Sessions))
+		}
+		values := []string{name, strconv.Itoa(r.Port), fmt.Sprintf("%.1f 秒", float64(r.DurationNS)/1e9), bytes, connections, statusLabel(r), r.Note}
 		for col, value := range values {
 			item := listItem{Mask: 1, Item: int32(i), SubItem: int32(col), Text: wide(value)}
 			if col == 0 {
@@ -383,6 +343,9 @@ func (a *application) selectionChanged() {
 		text(a.controls[idSelectedNote], r.Note)
 	}
 	detail := fmt.Sprintf("%s · %s · 端口 %d · %s · TCP 重复段去重 %d 次", r.Name, statusLabel(*r), r.Port, sizeLabel(r.Bytes), r.Duplicates)
+	if r.Status != "ready" {
+		detail = fmt.Sprintf("%s · %s · 端口 %d · 原始文件 %s\r\n保存不会执行分析；请手动分析报告或整理所选回放。", r.Name, statusLabel(*r), r.Port, sizeLabel(r.RawBytes))
+	}
 	if r.Error != "" {
 		detail += "\r\n" + r.Error
 	} else if len(r.Warnings) > 0 {
@@ -434,6 +397,16 @@ func (a *application) startCapture() {
 	if send(a.controls[idEngine], 0x0147, 0, 0) == 1 {
 		engine = "dumpcap"
 	}
+	a.rollInterval = 0
+	if send(a.controls[idRolling], 0x00F0, 0, 0) == 1 {
+		minutes, err := strconv.Atoi(strings.TrimSpace(windowText(a.controls[idRollMinutes])))
+		if err != nil || minutes < 1 || minutes > 1440 {
+			a.failure(fmt.Errorf("滚动间隔请输入 1 到 1440 分钟"))
+			return
+		}
+		a.rollInterval = time.Duration(minutes) * time.Minute
+	}
+	a.captureStopRequested = false
 	a.begin("starting", "正在启动抓包…")
 	if engine == "pktmon" {
 		go func() {
@@ -441,7 +414,7 @@ func (a *application) startCapture() {
 			defer cancel()
 			engine := capture.SystemEngine(ctx)
 			a.post(func() {
-				if engine == "netsh" && dialog(a.window, "系统兼容抓包", "当前 Windows 使用兼容模式。该模式会临时采集本机 TCP 流量，结束时只保留你输入端口的数据，并清理临时文件。\r\n\r\n是否开始？", 0x00000024) != 6 {
+				if engine == "netsh" && dialog(a.window, "系统兼容抓包", "当前 Windows 使用兼容模式，会保存本机 TCP 原始日志。选中记录手动分析时再转换、筛选所选端口。原始文件保留，删除整条记录可清理。\r\n\r\n是否开始？", 0x00000024) != 6 {
 					a.finished("已取消抓包")
 					return
 				}
@@ -458,7 +431,7 @@ func (a *application) launchCapture(port int, engine string) {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		h, err := capture.Start(ctx, capture.Config{Engine: engine, Tools: a.tools, Root: a.root, Port: port, Note: note, Log: a.captureProgress})
+		h, err := capture.Start(ctx, capture.Config{Engine: engine, Tools: a.tools, Root: a.root, Port: port, Note: note, Log: a.captureProgress, RollInterval: a.rollInterval})
 		a.post(func() {
 			if err != nil {
 				a.finished("抓包未启动")
@@ -468,7 +441,7 @@ func (a *application) launchCapture(port int, engine string) {
 			a.handle = h
 			a.liveID = h.Recording.ID
 			a.liveStats = capture.LiveStats{}
-			a.begin("capture", fmt.Sprintf("正在抓包：端口 %d。结束后将自动保存并分析。", port))
+			a.begin("capture", fmt.Sprintf("正在抓包：端口 %d。保存原始数据，分析由列表手动执行。", port))
 			a.refresh()
 			a.selectRecording(h.Recording.ID)
 			a.startLive(h)
@@ -488,7 +461,7 @@ func (a *application) stopCapture() {
 		a.liveCancel()
 		a.liveCancel = nil
 	}
-	a.begin("preparing", "正在结束抓包、保存并分析，请稍候…")
+	a.begin("preparing", "正在停止系统采集并保存原始文件，不进行分析…")
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
@@ -509,8 +482,8 @@ func (a *application) stopCapture() {
 				return
 			}
 			a.liveID = ""
-			a.appendLog(fmt.Sprintf("录制已保存：%s，%d 个连接，%s。", h.Recording.Name, len(h.Recording.Sessions), sizeLabel(h.Recording.Bytes)))
-			a.finished("录制已保存，请从列表选择后回放。")
+			a.appendLog(fmt.Sprintf("原始录制已保存：%s，%s。未运行转换、TCP 重组或报告。", h.Recording.Name, sizeLabel(h.Recording.RawBytes)))
+			a.finished("原始数据已保存。选中记录后分析，或在“回放”页手动整理。")
 		})
 	}()
 }
@@ -558,7 +531,7 @@ func (a *application) paintLiveDetails(r recording.Recording) {
 	if a.liveStats.Available {
 		value = sizeLabel(int64(a.liveStats.ReceivedBytes))
 	}
-	text(a.details, fmt.Sprintf("%s · 端口 %d · %s · 实时接收 %s\r\n最终上报数据量将在结束后按抓包重组、去重统计。", r.Name, r.Port, a.liveStats.State(time.Now()), value))
+	text(a.details, fmt.Sprintf("%s · 端口 %d · %s · 实时接收 %s\r\n保存时仅落盘；需手动整理后才显示去重上报数据。", r.Name, r.Port, a.liveStats.State(time.Now()), value))
 }
 
 func (a *application) startLive(h *capture.Handle) {
@@ -580,13 +553,17 @@ func (a *application) startLive(h *capture.Handle) {
 					return
 				}
 				a.liveStats = stats
+				if a.rollInterval > 0 && time.Since(h.Recording.Started) >= a.rollInterval {
+					a.rollCapture()
+					return
+				}
 				a.paintLiveRow()
 				received := "暂不可用"
 				if stats.Available {
 					received = sizeLabel(int64(stats.ReceivedBytes))
 				}
 				state := stats.State(time.Now())
-				extra := "实时接收为端口采样估算；保存后显示去重上报数据。"
+				extra := "实时接收为端口采样估算；保存不执行分析。"
 				if stats.ReceivedBytes > 0 && stats.FileCount == 0 {
 					extra = "端口已有接收数据，但尚未检测到抓包文件，请留意录制状态。"
 				} else if stats.Error != "" {
@@ -667,7 +644,7 @@ func (a *application) prepareRecording() {
 		return
 	}
 	item := *r
-	a.begin("preparing", "正在重新整理所选录制的回放文件…")
+	a.begin("preparing", "正在手动整理所选记录的回放文件，不生成 HTML 报告…")
 	go func() {
 		err := capture.PrepareRecording(context.Background(), a.tools, &item, a.captureProgress)
 		if err != nil {
@@ -713,6 +690,16 @@ func (a *application) analyzeReport() {
 	}
 	go func() {
 		defer cancel()
+		if err := capture.EnsureCapture(ctx, a.tools, &item, a.captureProgress); err != nil {
+			cancelled := ctx.Err() != nil || errors.Is(err, context.Canceled)
+			a.post(func() {
+				a.finished("所选记录转换未完成，原始数据保留")
+				if !cancelled {
+					a.failure(err)
+				}
+			})
+			return
+		}
 		report, err := analysis.Analyze(ctx, filepath.Join(a.tools, "tshark.exe"), item, analysis.Options{ExpectedSeconds: seconds, MACs: macs, Progress: func(message string) {
 			a.post(func() {
 				if a.busy == "report" {
@@ -722,11 +709,11 @@ func (a *application) analyzeReport() {
 		}})
 		a.post(func() {
 			if errors.Is(err, context.Canceled) {
-				a.finished("分析已取消，录制文件未更改")
+				a.finished("分析已取消，原始抓包保留")
 				return
 			}
 			if err != nil {
-				a.finished("报告生成未完成，录制文件未更改")
+				a.finished("报告生成未完成，原始抓包保留")
 				a.failure(err)
 				return
 			}
@@ -871,11 +858,19 @@ func windowProcedure(window uintptr, msg uint32, w, l uintptr) uintptr {
 			}
 		case 0x0111:
 			switch int(w & 0xffff) {
+			case idRolling:
+				a.updateButtons()
 			case idStart:
 				if a.busy == "" {
 					a.startCapture()
 				}
 			case idStop:
+				if a.busy == "rolling" {
+					a.captureStopRequested = true
+					enabled(a.controls[idStop], false)
+					text(a.status, "正在完成本段保存，随后结束抓包…")
+					return 0
+				}
 				if a.busy == "capture" {
 					a.stopCapture()
 				}
@@ -891,6 +886,10 @@ func windowProcedure(window uintptr, msg uint32, w, l uintptr) uintptr {
 				if a.busy == "update" && a.cancel != nil {
 					a.cancel()
 					enabled(a.controls[idCancelUpdate], false)
+				}
+			case idStopReport:
+				if a.busy == "report" && a.cancel != nil {
+					a.cancel()
 				}
 			case idStopReplay:
 				if a.cancel != nil {
@@ -919,6 +918,10 @@ func windowProcedure(window uintptr, msg uint32, w, l uintptr) uintptr {
 			// header through the OS API rather than manufacturing a Go pointer.
 			var h notifyHeader
 			ok, _, _ := kernel32.NewProc("ReadProcessMemory").Call(^uintptr(0), l, uintptr(unsafe.Pointer(&h)), unsafe.Sizeof(h), 0)
+			if ok != 0 && h.ID == idTabs && h.Code == ^uint32(550) {
+				a.selectPage(int(send(a.controls[idTabs], 0x130B, 0, 0)) + 1)
+				return 0
+			}
 			if ok != 0 && h.ID == idList && h.Code == 0xffffff9b && !a.rebuildingList {
 				var change listNotification
 				copied, _, _ := kernel32.NewProc("ReadProcessMemory").Call(^uintptr(0), l, uintptr(unsafe.Pointer(&change)), unsafe.Sizeof(change), 0)
@@ -982,7 +985,7 @@ func main() {
 	font, _, _ := gdi32.NewProc("CreateFontW").Call(uintptr(int64(-int64(a.px(16)))), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(wide("Microsoft YaHei UI"))))
 	a.font = font
 	defer gdi32.NewProc("DeleteObject").Call(font)
-	common := struct{ Size, Classes uint32 }{8, 1 | 0x20}
+	common := struct{ Size, Classes uint32 }{8, 1 | 0x20 | 8}
 	syscall.NewLazyDLL("comctl32.dll").NewProc("InitCommonControlsEx").Call(uintptr(unsafe.Pointer(&common)))
 	className := wide("PositionTCPRecorderWindow")
 	cursor := call("LoadCursorW", 0, 32512)
