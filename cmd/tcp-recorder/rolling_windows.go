@@ -40,7 +40,9 @@ func (a *application) rollCapture() {
 				a.appendLog(fmt.Sprintf("第 %d 段已保存：%s；采集继续。", h.Recording.Segment, sizeLabel(h.Recording.RawBytes)))
 			}
 			a.refresh()
-			a.selectRecording(next.Recording.ID)
+			if a.selected() == nil {
+				a.selectRecording(next.Recording.ID)
+			}
 			a.startLive(next)
 			if a.exitRequested || a.captureStopRequested {
 				a.stopCapture()
