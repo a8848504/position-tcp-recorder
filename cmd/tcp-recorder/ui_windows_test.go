@@ -51,7 +51,7 @@ func TestNativeTabsPreserveSelectionAndRequireSelectedRecord(t *testing.T) {
 		t.Fatal("saved selection cannot be analyzed")
 	}
 	a.selectPage(pageReplay)
-	if visible(idStart) || visible(idReport) || !visible(idReplay) || !visible(idAnalyze) || a.selected() == nil || a.selected().ID != r.ID {
+	if send(a.controls[idTabs], 0x130B, 0, 0) != 1 || visible(idStart) || visible(idReport) || !visible(idReplay) || !visible(idAnalyze) || a.selected() == nil || a.selected().ID != r.ID {
 		t.Fatal("tab switch lost isolation or selection")
 	}
 	a.selectPage(pageCapture)

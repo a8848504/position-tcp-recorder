@@ -160,3 +160,49 @@ func TestPktmonPartNumbersSortNaturally(t *testing.T) {
 		t.Fatal(files)
 	}
 }
+
+func TestManualConversionTouchesOnlySelectedRecordAndDoesNotBuildReplay(t *testing.T) {
+	root := t.TempDir()
+	selected, _ := recording.New(root, 5000, "pktmon")
+	other, _ := recording.New(root, 5000, "pktmon")
+	for _, r := range []*recording.Recording{selected, other} {
+		r.Status = "saved"
+		r.RawFiles = []string{"capture1.etl"}
+		os.WriteFile(filepath.Join(r.Directory, r.RawFiles[0]), []byte("original raw"), 0600)
+		r.Save()
+	}
+	calls := 0
+	execute := func(_ context.Context, tool string, args ...string) (string, error) {
+		calls++
+		switch filepath.Base(tool) {
+		case "pktmon.exe":
+			if args[0] != "etl2pcap" || args[1] != filepath.Join(selected.Directory, "capture1.etl") {
+				t.Fatal("converted other data", args)
+			}
+			dummyPCAPNG(t, args[3])
+		case "mergecap.exe":
+			dummyPCAPNG(t, args[1])
+		default:
+			t.Fatal("ran automatic report or replay analysis", tool)
+		}
+		return "ok", nil
+	}
+	if err := ensureCaptureUsing(context.Background(), "tools", selected, nil, execute); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 2 || selected.Status != "saved" || len(selected.CaptureFiles) != 1 {
+		t.Fatal(calls, selected)
+	}
+	for _, r := range []*recording.Recording{selected, other} {
+		if _, err := os.Stat(filepath.Join(r.Directory, "events.tcr")); !os.IsNotExist(err) {
+			t.Fatal("unexpected replay generation")
+		}
+		b, _ := os.ReadFile(filepath.Join(r.Directory, "capture1.etl"))
+		if string(b) != "original raw" {
+			t.Fatal("source modified")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(other.Directory, "traffic.pcapng")); !os.IsNotExist(err) {
+		t.Fatal("processed unselected record")
+	}
+}

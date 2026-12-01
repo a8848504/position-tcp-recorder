@@ -453,6 +453,7 @@ func (a *application) launchCapture(port int, engine string) {
 }
 
 func (a *application) stopCapture() {
+	a.captureStopRequested = false
 	if a.handle == nil {
 		return
 	}

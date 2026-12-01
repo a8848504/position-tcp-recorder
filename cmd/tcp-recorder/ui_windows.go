@@ -25,6 +25,7 @@ func (a *application) selectPage(page int) {
 		return
 	}
 	a.page = page
+	send(a.controls[idTabs], 0x130C, uintptr(page-1), 0)
 	for _, w := range a.widgets {
 		if w.page != 0 {
 			show := uintptr(0)
@@ -41,7 +42,7 @@ func (a *application) makeUI() {
 	a.control("STATIC", "定位系统 TCP 录制与回放", 0, 201, 22, 16, 420, 30)
 	a.control("STATIC", "按模块操作：抓包负责保存，分析与回放由所选记录手动执行。", 0, 202, 22, 53, 640, 24)
 	a.makeUpdateUI()
-	tabs := a.control("SysTabControl32", "", 0x04010000, idTabs, 22, 86, 914, 558)
+	tabs := a.control("SysTabControl32", "", 0x04010000, idTabs, 22, 86, 914, 36)
 	for i, name := range []string{"抓包", "回放"} {
 		item := tabItem{Mask: 1, Text: wide(name)}
 		send(tabs, 0x133E, uintptr(i), uintptr(unsafe.Pointer(&item)))

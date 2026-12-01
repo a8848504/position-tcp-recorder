@@ -13,6 +13,9 @@ import (
 // EnsureCapture is deliberately separate from Stop/Roll. It converts and
 // merges just the selected record, without generating a report or events.tcr.
 func EnsureCapture(ctx context.Context, tools string, r *recording.Recording, log func(string)) error {
+	return ensureCaptureUsing(ctx, tools, r, log, run)
+}
+func ensureCaptureUsing(ctx context.Context, tools string, r *recording.Recording, log func(string), execute executor) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -26,7 +29,7 @@ func EnsureCapture(ctx context.Context, tools string, r *recording.Recording, lo
 		}
 	}
 	if r.Engine == "netsh" {
-		return prepareNetsh(ctx, tools, r, run, nil, log)
+		return prepareNetsh(ctx, tools, r, execute, nil, log)
 	}
 	var files []string
 	for _, name := range r.RawFiles {
@@ -62,8 +65,8 @@ func EnsureCapture(ctx context.Context, tools string, r *recording.Recording, lo
 			if log != nil {
 				log(fmt.Sprintf("正在转换所选记录 %d/%d…", i+1, len(files)))
 			}
-			if _, err := run(ctx, systemTool("pktmon.exe"), "etl2pcap", path, "--out", out); err != nil {
-				if _, fallback := run(ctx, systemTool("pktmon.exe"), "pcapng", path, "--out", out); fallback != nil {
+			if _, err := execute(ctx, systemTool("pktmon.exe"), "etl2pcap", path, "--out", out); err != nil {
+				if _, fallback := execute(ctx, systemTool("pktmon.exe"), "pcapng", path, "--out", out); fallback != nil {
 					return fmt.Errorf("导出所选系统抓包: %w", err)
 				}
 			}
@@ -78,7 +81,7 @@ func EnsureCapture(ctx context.Context, tools string, r *recording.Recording, lo
 		log("正在合并所选记录的抓包文件…")
 	}
 	args := append([]string{"-w", merged}, pcaps...)
-	if _, err := run(ctx, filepath.Join(tools, "mergecap.exe"), args...); err != nil {
+	if _, err := execute(ctx, filepath.Join(tools, "mergecap.exe"), args...); err != nil {
 		return err
 	}
 	if err := validPCAPNG(merged); err != nil {
