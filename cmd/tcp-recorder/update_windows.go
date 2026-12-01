@@ -28,11 +28,11 @@ func handleUpdateArguments() bool {
 }
 
 func (a *application) makeUpdateUI() {
-	a.control("STATIC", "当前版本 v"+version.Current, 0, 221, 442, 21, 162, 24)
-	a.updateNotice = a.control("STATIC", "", 0, 222, 610, 21, 192, 24)
-	a.control("BUTTON", "自动更新", 0x00010000, idUpdate, 810, 14, 126, 32)
-	a.updateProgress = a.control("msctls_progress32", "", 0, 223, 670, 54, 158, 16)
-	a.control("BUTTON", "取消下载", 0x00010000, idCancelUpdate, 836, 48, 100, 28)
+	a.control("STATIC", "当前版本 v"+version.Current, 0, idVersionText, 610, 18, 172, 23)
+	a.updateNotice = a.control("STATIC", "", 0, idUpdateNotice, 472, 46, 198, 24)
+	a.control("BUTTON", "自动更新", 0x00010000, idUpdate, 804, 10, 132, 31)
+	a.updateProgress = a.control("msctls_progress32", "", 0, 223, 680, 51, 140, 13)
+	a.control("BUTTON", "取消下载", 0x00010000, idCancelUpdate, 830, 44, 106, 25)
 	send(a.updateProgress, 0x0406, 0, 100) // PBM_SETRANGE32
 	a.showUpdateProgress(false)
 }

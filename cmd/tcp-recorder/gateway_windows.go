@@ -20,23 +20,26 @@ func (a *application) makeGatewayUI() {
 	g := func(class, label string, style uint32, id, x, y, w, h int) uintptr {
 		return a.pageControl(pageGateway, class, label, style, id, x, y, w, h)
 	}
-	g("STATIC", "接收端口", 0, 240, 34, 138, 72, 24)
-	g("EDIT", "7115", 0x00810080, idGatewayPort, 108, 132, 72, 30)
-	g("STATIC", "采样秒数", 0, 241, 196, 138, 72, 24)
-	g("EDIT", "60", 0x00810080, idGatewaySeconds, 270, 132, 60, 30)
-	mode := g("COMBOBOX", "", 0x00210003, idGatewayMode, 348, 132, 206, 160)
+	g("STATIC", "网关采样", 0, idGatewayHeading, 36, 133, 220, 23)
+	g("STATIC", "接收端口", 0, 240, 36, 164, 70, 22)
+	g("EDIT", "7115", 0x00810080, idGatewayPort, 110, 160, 76, 28)
+	g("STATIC", "采样秒数", 0, 241, 200, 164, 72, 22)
+	g("EDIT", "60", 0x00810080, idGatewaySeconds, 276, 160, 58, 28)
+	mode := g("COMBOBOX", "", 0x00210003, idGatewayMode, 350, 160, 230, 160)
 	for _, name := range []string{"系统免安装采样", "实时统计（已有 Npcap）"} {
 		send(mode, 0x0143, 0, uintptr(unsafe.Pointer(wide(name))))
 	}
 	send(mode, 0x014E, 0, 0)
-	g("BUTTON", "开始采样", 0x00010000, idGatewayStart, 572, 130, 160, 34)
-	g("BUTTON", "结束采样", 0x00010000, idGatewayStop, 750, 130, 160, 34)
-	g("STATIC", "尚未选择录制", 0, 242, 34, 180, 546, 34)
-	g("BUTTON", "选择录制", 0x00010000, idGatewayChoose, 594, 174, 122, 34)
-	g("BUTTON", "分析所选录制", 0x00010000, idGatewayRecord, 734, 174, 176, 34)
-	g("STATIC", "现场采样或在抓包列表选中记录后点击“分析所选录制”。", 0, 243, 34, 222, 876, 36)
-	a.gatewayList = g("SysListView32", "", 0x0081000D, idGatewayList, 34, 266, 876, 240)
-	send(a.gatewayList, lvmFirst+54, 0, 0x00010021)
+	g("BUTTON", "开始采样", 0x00010000, idGatewayStart, 624, 155, 146, 34)
+	g("BUTTON", "结束采样", 0x00010000, idGatewayStop, 780, 155, 144, 34)
+	g("STATIC", "尚未选择录制", 0, 242, 36, 201, 560, 45)
+	g("BUTTON", "选择录制", 0x00010000, idGatewayChoose, 624, 201, 120, 32)
+	g("BUTTON", "分析所选录制", 0x00010000, idGatewayRecord, 754, 201, 170, 32)
+	g("STATIC", "网关列表", 0, idGatewayListHeading, 36, 273, 100, 23)
+	g("STATIC", "现场采样或选择已有录制后分析。", 0, 243, 148, 273, 776, 40)
+	a.gatewayList = g("SysListView32", "", 0x0081000D, idGatewayList, 36, 313, 888, 166)
+	send(a.gatewayList, lvmFirst+54, 0, 0x00010020)
+	a.styleList(a.gatewayList)
 	columns := []struct {
 		name  string
 		width int
@@ -45,8 +48,9 @@ func (a *application) makeGatewayUI() {
 		item := listColumn{Mask: 7, Width: int32(a.px(col.width)), Text: wide(col.name), SubItem: int32(i)}
 		send(a.gatewayList, lvmFirst+97, uintptr(i), uintptr(unsafe.Pointer(&item)))
 	}
-	g("STATIC", "选中网关后显示 16 个通道的数量。", 0, 244, 34, 518, 876, 88)
-	g("STATIC", "通道 = 卡 MAC 末字节 % 16；0–7 为模组 1，8–15 为模组 2。差异超过较大值的 40% 标红。\r\n统计有效卡上报次数；去重卡数单独显示。点击“首帧 / 查看”可复制完整原始报文。", 0, 245, 34, 614, 876, 38)
+	g("STATIC", "通道明细", 0, idChannelsHeading, 36, 507, 140, 23)
+	g("STATIC", "选中网关后显示 16 个通道的数量。", 0, 244, 36, 532, 888, 64)
+	g("STATIC", "通道 = 卡 MAC 末字节 % 16；0–7 为模组 1，8–15 为模组 2。差异超过较大值的 40% 标红。\r\n统计有效卡上报次数；去重卡数单独显示。点击“首帧 / 查看”可复制完整原始报文。", 0, 245, 36, 598, 888, 40)
 }
 
 func (a *application) gatewaySelectionLabel() {

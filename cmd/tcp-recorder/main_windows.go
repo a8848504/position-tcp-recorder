@@ -131,6 +131,8 @@ type widget struct {
 
 type application struct {
 	window, font, instance        uintptr
+	fonts                         uiFonts
+	colors                        desktopPalette
 	controls                      map[int]uintptr
 	widgets                       []widget
 	status, details, logBox, list uintptr
@@ -225,8 +227,15 @@ func (a *application) appendLog(value string) {
 }
 
 func (a *application) control(class, label string, style uint32, id, x, y, w, h int) uintptr {
+	font := a.font
+	if a.fonts.body != 0 {
+		font = a.controlFont(id)
+		if class == "BUTTON" && style&0xf == 0 {
+			style |= 0xb // BS_OWNERDRAW; USER32 still handles input, focus and command routing.
+		}
+	}
 	control, _, _ := createWindow.Call(0, uintptr(unsafe.Pointer(wide(class))), uintptr(unsafe.Pointer(wide(label))), uintptr(style|0x50000000), uintptr(a.px(x)), uintptr(a.px(y)), uintptr(a.px(w)), uintptr(a.px(h)), a.window, uintptr(id), a.instance, 0)
-	send(control, 0x0030, a.font, 1)
+	send(control, 0x0030, font, 1)
 	a.controls[id] = control
 	a.widgets = append(a.widgets, widget{handle: control, x: x, y: y, w: w, h: h})
 	return control
@@ -969,12 +978,21 @@ func windowProcedure(window uintptr, msg uint32, w, l uintptr) uintptr {
 				}
 			}
 			return 0
-		case 0x0138:
-			if l == a.updateNotice {
-				gdi32.NewProc("SetTextColor").Call(w, 0x000000D0)
-				gdi32.NewProc("SetBkMode").Call(w, 1)
-				return call("GetSysColorBrush", 15)
+		case 0x0014: // WM_ERASEBKGND
+			a.paintSurface(window, w)
+			return 1
+		case 0x002b: // WM_DRAWITEM
+			return a.drawControl(l)
+		case 0x0133, 0x0135, 0x0138: // WM_CTLCOLOREDIT, WM_CTLCOLORBTN, WM_CTLCOLORSTATIC
+			return a.controlColors(w, l)
+		case 0x0015, 0x001a, 0x031a: // System colors, accessibility settings or theme changed.
+			a.refreshPalette()
+			for _, list := range []uintptr{a.list, a.gatewayList} {
+				if list != 0 {
+					a.styleList(list)
+				}
 			}
+			call("RedrawWindow", window, 0, 0, 0x85)
 		case 0x0010:
 			a.close()
 			return 0
@@ -1016,14 +1034,13 @@ func main() {
 		a.scale = float64(dpi) / 96
 	}
 	var work rect
-	if call("SystemParametersInfoW", 48, 0, uintptr(unsafe.Pointer(&work)), 0) != 0 {
-		if fit := float64(work.Bottom-work.Top-24) / 798; fit < a.scale {
-			a.scale = fit
-		}
-	}
-	font, _, _ := gdi32.NewProc("CreateFontW").Call(uintptr(int64(-int64(a.px(16)))), 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 5, 0, uintptr(unsafe.Pointer(wide("Microsoft YaHei UI"))))
-	a.font = font
-	defer gdi32.NewProc("DeleteObject").Call(font)
+	call("SystemParametersInfoW", 48, 0, uintptr(unsafe.Pointer(&work)), 0)
+	const windowStyle = 0x02CA0000 // Fixed-size native window with WS_CLIPCHILDREN.
+	width, height := a.windowSize(windowStyle, work)
+	a.fonts = a.newFonts()
+	a.font = a.fonts.body
+	defer a.fonts.close()
+	a.refreshPalette()
 	common := struct{ Size, Classes uint32 }{8, 1 | 0x20 | 8}
 	syscall.NewLazyDLL("comctl32.dll").NewProc("InitCommonControlsEx").Call(uintptr(unsafe.Pointer(&common)))
 	className := wide("PositionTCPRecorderWindow")
@@ -1034,7 +1051,7 @@ func main() {
 		return
 	}
 	// Fixed-size native dialog avoids relying on any browser, Java or Python runtime.
-	window, _, _ := createWindow.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(wide("定位系统 TCP 录制与回放 · "+version.Current))), 0x00CA0000, 0x80000000, 0x80000000, uintptr(a.px(980)), uintptr(a.px(798)), 0, 0, a.instance, 0)
+	window, _, _ := createWindow.Call(0, uintptr(unsafe.Pointer(className)), uintptr(unsafe.Pointer(wide("定位系统 TCP 录制与回放 · "+version.Current))), windowStyle, 0x80000000, 0x80000000, uintptr(width), uintptr(height), 0, 0, a.instance, 0)
 	a.window = window
 	if window == 0 {
 		dialog(0, "启动失败", "无法打开操作界面。", 0x10)
