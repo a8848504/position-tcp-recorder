@@ -211,12 +211,17 @@ type drawItem struct {
 	data                          uintptr
 }
 
+const (
+	odtButton = 4
+	odtTab    = 101
+)
+
 var tabNames = [...]string{"抓包", "回放", "网关分析"}
 
 func (a *application) drawControl(address uintptr) uintptr {
 	var d drawItem
 	ok, _, _ := kernel32.NewProc("ReadProcessMemory").Call(^uintptr(0), address, uintptr(unsafe.Pointer(&d)), unsafe.Sizeof(d), 0)
-	if ok == 0 || (d.kind != 4 && d.kind != 5) {
+	if ok == 0 || (d.kind != odtButton && d.kind != odtTab) {
 		return 0
 	}
 	// WM_DRAWITEM lends the parent's DC. Restore its complete state, including
@@ -228,7 +233,7 @@ func (a *application) drawControl(address uintptr) uintptr {
 	p := a.colors
 	foreground, face, edge := p.ink, p.surface, p.line
 	var label string
-	if d.kind == 5 { // ODT_TAB
+	if d.kind == odtTab {
 		if d.item >= uint32(len(tabNames)) {
 			return 0
 		}

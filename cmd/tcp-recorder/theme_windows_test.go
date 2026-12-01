@@ -82,6 +82,25 @@ func TestNativeThemeRendering(t *testing.T) {
 			}
 			defer call("DestroyWindow", a.window)
 			a.makeUI()
+			// The native combo box paints its selected text only on a visible window.
+			// Keep the test window offscreen and inactive.
+			call("SetWindowPos", a.window, 0, ^uintptr(4095), ^uintptr(4095), 0, 0, 0x55)
+			call("UpdateWindow", a.window)
+			tabs := a.controls[idTabs]
+			call("SetFocus", tabs)
+			send(tabs, 0x100, 0x27, 0) // WM_KEYDOWN / VK_RIGHT
+			if a.page != pageReplay {
+				t.Fatal("right arrow did not activate replay")
+			}
+			send(tabs, 0x100, 0x25, 0) // VK_LEFT
+			if a.page != pageCapture {
+				t.Fatal("left arrow did not restore capture")
+			}
+			for id, want := range map[int]string{idEngine: "系统免安装（推荐）", idSpeed: "1", idGatewayMode: "系统免安装采样"} {
+				if got := windowText(a.controls[id]); got != want {
+					t.Fatalf("combo %d shows %q, want %q", id, got, want)
+				}
+			}
 			a.refresh()
 			text(a.status, "准备就绪。输入接收端口，点击“开始抓包”。")
 			record, err := recording.New(a.root, 7115, "pktmon")
@@ -93,6 +112,9 @@ func TestNativeThemeRendering(t *testing.T) {
 			record.Started = time.Date(2026, 11, 27, 9, 15, 0, 0, time.Local)
 			record.DurationNS = int64(60 * time.Second)
 			record.Bytes = 196608
+			record.Name = record.Started.Format("2006-01-02 15:04:05")
+			record.CaptureFiles = []string{"sample.pcapng"}
+			record.Sessions = []recording.Session{{ID: 1}}
 			if err := record.Save(); err != nil {
 				t.Fatal(err)
 			}
@@ -105,6 +127,9 @@ func TestNativeThemeRendering(t *testing.T) {
 			}}})
 			for _, page := range []int{pageCapture, pageReplay, pageGateway} {
 				a.selectPage(page)
+				if page == pageGateway {
+					text(a.status, "采样 60 秒 · 目标端口 TCP 包 68 · 网关 2")
+				}
 				im := renderClient(t, a)
 				if dest := os.Getenv("POSITION_TCP_UI_PREVIEWS"); dest != "" {
 					if err := os.MkdirAll(dest, 0700); err != nil {
@@ -120,6 +145,16 @@ func TestNativeThemeRendering(t *testing.T) {
 					if err != nil || closeErr != nil {
 						t.Fatalf("save preview: %v %v", err, closeErr)
 					}
+				}
+				var tab rect
+				if send(tabs, 0x130a, uintptr(page-1), uintptr(unsafe.Pointer(&tab))) == 0 {
+					t.Fatal("missing tab bounds")
+				}
+				// Sample inside the selected tab, away from both its native border and glyphs.
+				tx, ty := a.px(20)+int(tab.Left)+a.px(16), a.px(82)+int(tab.Top+tab.Bottom)/2
+				pixel := im.RGBAAt(tx, ty)
+				if got := colorRef(pixel.R) | colorRef(pixel.G)<<8 | colorRef(pixel.B)<<16; got != a.mode(page).solid {
+					t.Errorf("tab %d fill at %d,%d = %06x, want %06x", page, tx, ty, got, a.mode(page).solid)
 				}
 				for _, sample := range []struct {
 					x, y int

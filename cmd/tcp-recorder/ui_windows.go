@@ -61,7 +61,7 @@ func (a *application) makeUI() {
 	a.control("STATIC", "端口抓包、录制回放与网关模组分析", 0, idSubtitle, 86, 47, 410, 22)
 	a.makeUpdateUI()
 	// Fixed-width owner-drawn native tabs preserve arrow-key navigation and selection notifications.
-	tabs := a.control("SysTabControl32", "", 0x04010000|0x2000|0x0400|0x0100|0x0008, idTabs, 20, 82, 402, 37)
+	tabs := a.control("SysTabControl32", "", 0x04010000|0x2000|0x0400, idTabs, 20, 82, 410, 37)
 	size := uintptr(a.px(130)) | uintptr(a.px(32))<<16
 	send(tabs, 0x1329, 0, size)
 	for i, name := range tabNames {
