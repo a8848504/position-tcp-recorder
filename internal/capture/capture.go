@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"positioning/tcp-recorder/internal/recording"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,24 +15,27 @@ import (
 )
 
 type Config struct {
-	Engine string
-	Tools  string
-	Root   string
-	Port   int
-	Note   string
-	Log    func(string)
+	Engine       string
+	Tools        string
+	Root         string
+	Port         int
+	Note         string
+	Log          func(string)
+	RollInterval time.Duration
 }
 type Handle struct {
-	Recording  *recording.Recording
-	config     Config
-	cmd        *exec.Cmd
-	done       chan error
-	filter     string
-	owned      bool
-	stopMu     sync.Mutex
-	stopErr    error
-	captureLog *os.File
-	live       *LiveMonitor
+	Recording    *recording.Recording
+	config       Config
+	cmd          *exec.Cmd
+	done         chan error
+	filter       string
+	owned        bool
+	stopMu       sync.Mutex
+	stopErr      error
+	captureLog   *os.File
+	live         *LiveMonitor
+	rawDirectory string
+	published    map[string]bool
 }
 
 func command(ctx context.Context, path string, args ...string) *exec.Cmd {
@@ -59,6 +61,9 @@ func (h *Handle) log(text string) {
 }
 
 func Start(ctx context.Context, config Config) (*Handle, error) {
+	if config.RollInterval < 0 || config.RollInterval > 24*time.Hour {
+		return nil, fmt.Errorf("滚动间隔必须大于 0 且不超过 24 小时")
+	}
 	if err := recording.ValidatePort(config.Port); err != nil {
 		return nil, err
 	}
@@ -77,7 +82,14 @@ func Start(ctx context.Context, config Config) (*Handle, error) {
 	if err := r.Save(); err != nil {
 		return nil, err
 	}
-	h := &Handle{Recording: r, config: config}
+	if config.RollInterval > 0 {
+		r.GroupID = r.ID
+		r.Segment = 1
+		if err := r.Save(); err != nil {
+			return nil, err
+		}
+	}
+	h := &Handle{Recording: r, config: config, rawDirectory: r.Directory, published: map[string]bool{}}
 	// Prime counters before starting the capture so traffic received earlier in
 	// an existing long-lived connection is excluded from the live estimate.
 	h.live = NewLiveMonitor(r.Directory, r.Started, newPortSource(config.Port))
@@ -105,7 +117,21 @@ func Start(ctx context.Context, config Config) (*Handle, error) {
 	return h, nil
 }
 
-func (h *Handle) PollLive(now time.Time) LiveStats { return h.live.Poll(now) }
+func (h *Handle) PollLive(now time.Time) LiveStats {
+	h.stopMu.Lock()
+	defer h.stopMu.Unlock()
+	stats := h.live.Poll(now)
+	if files, err := h.rawFiles(); err == nil {
+		stats.FileBytes = 0
+		stats.FileCount = len(files)
+		for _, f := range files {
+			if st, err := os.Stat(f); err == nil {
+				stats.FileBytes += st.Size()
+			}
+		}
+	}
+	return stats
+}
 
 // Older Server 2019 builds lack pktmon's pcapng conversion command.
 func SystemEngine(ctx context.Context) string {
@@ -145,7 +171,7 @@ func (h *Handle) startNetshUsing(ctx context.Context, execute func(context.Conte
 		return fmt.Errorf("系统兼容抓包启动失败: %w", err)
 	}
 	h.owned = true
-	h.log("系统兼容模式已开始，结束时会只保留所选 TCP 端口的数据。")
+	h.log("系统兼容模式已开始，保存原始 TCP 日志；选中记录后再手动转换和分析所选端口。")
 	return nil
 }
 
@@ -205,6 +231,11 @@ func (h *Handle) startDumpcap(ctx context.Context) error {
 	args, err := dumpcapArguments(output, h.config.Port, filepath.Join(h.Recording.Directory, "capture.pcapng"))
 	if err != nil {
 		return err
+	}
+	if h.config.RollInterval > 0 {
+		// Time-based native rotation; no files limit, so history is never overwritten.
+		args = args[:len(args)-4]
+		args = append(args, "-b", "duration:"+strconv.FormatFloat(h.config.RollInterval.Seconds(), 'f', 3, 64), "-w", filepath.Join(h.rawDirectory, "capture.pcapng"))
 	}
 	cmd := exec.Command(tool, args...)
 	if err := configureCaptureCommand(cmd); err != nil {
@@ -273,7 +304,7 @@ func (h *Handle) Active() bool { h.stopMu.Lock(); defer h.stopMu.Unlock(); retur
 func (h *Handle) stop(ctx context.Context) (resultErr error) {
 	r := h.Recording
 	r.Stopped = time.Now()
-	r.Status = "preparing"
+	r.Status = "saved"
 	defer func() {
 		if h.captureLog != nil {
 			h.captureLog.Close()
@@ -305,7 +336,7 @@ func (h *Handle) stop(ctx context.Context) (resultErr error) {
 		}
 		h.owned = false
 		collectNetshDiagnostics(ctx, r.Directory, r.Port, run)
-		return prepareNetsh(ctx, h.config.Tools, r, run, recording.Prepare, h.log)
+		return h.saveRaw()
 	}
 	if h.config.Engine == "pktmon" {
 		tool := systemTool("pktmon.exe")
@@ -318,23 +349,7 @@ func (h *Handle) stop(ctx context.Context) (resultErr error) {
 		if _, err := run(ctx, tool, "filter", "remove", h.filter); err != nil {
 			r.Warnings = append(r.Warnings, "本工具的抓包筛选规则未清理："+err.Error())
 		}
-		files, err := filepath.Glob(filepath.Join(r.Directory, "*.etl"))
-		if err != nil {
-			return err
-		}
-		sort.Strings(files)
-		if len(files) == 0 {
-			return fmt.Errorf("系统未生成抓包文件")
-		}
-		for i, path := range files {
-			h.log(fmt.Sprintf("正在整理抓包文件 %d/%d…", i+1, len(files)))
-			out := strings.TrimSuffix(path, filepath.Ext(path)) + ".pcapng"
-			if _, err := run(ctx, tool, "etl2pcap", path, "--out", out); err != nil {
-				if _, fallback := run(ctx, tool, "pcapng", path, "--out", out); fallback != nil {
-					return fmt.Errorf("导出抓包文件失败: %w", err)
-				}
-			}
-		}
+
 	} else {
 		select {
 		case err := <-h.done:
@@ -361,20 +376,5 @@ func (h *Handle) stop(ctx context.Context) (resultErr error) {
 		}
 		h.owned = false
 	}
-	files, err := filepath.Glob(filepath.Join(r.Directory, "*.pcapng"))
-	if err != nil {
-		return err
-	}
-	sort.Strings(files)
-	if len(files) == 0 {
-		return fmt.Errorf("没有生成抓包文件")
-	}
-	merged := filepath.Join(r.Directory, "traffic.pcapng")
-	args := append([]string{"-w", merged}, files...)
-	if _, err := run(ctx, filepath.Join(h.config.Tools, "mergecap.exe"), args...); err != nil {
-		return fmt.Errorf("合并抓包文件: %w", err)
-	}
-	r.CaptureFiles = []string{"traffic.pcapng"}
-	h.log("抓包已保存，正在去重和重组 TCP 字节流…")
-	return recording.Prepare(ctx, filepath.Join(h.config.Tools, "tshark.exe"), r)
+	return h.saveRaw()
 }

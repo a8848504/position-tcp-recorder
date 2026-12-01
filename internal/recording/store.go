@@ -34,6 +34,10 @@ type Recording struct {
 	Status         string    `json:"status"`
 	Error          string    `json:"error,omitempty"`
 	Warnings       []string  `json:"warnings,omitempty"`
+	RawFiles       []string  `json:"raw_files,omitempty"`
+	RawBytes       int64     `json:"raw_bytes,omitempty"`
+	GroupID        string    `json:"group_id,omitempty"`
+	Segment        int       `json:"segment,omitempty"`
 	CaptureFiles   []string  `json:"capture_files"`
 	Bytes          int64     `json:"bytes"`
 	Events         int64     `json:"events"`

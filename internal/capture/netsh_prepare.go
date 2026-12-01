@@ -22,20 +22,13 @@ func CanPrepare(r recording.Recording) bool {
 	if len(r.CaptureFiles) > 0 {
 		return true
 	}
-	if r.Engine != "netsh" {
-		return false
-	}
-	info, err := os.Stat(filepath.Join(r.Directory, "capture.etl"))
-	return err == nil && info.Mode().IsRegular()
+	files, _ := filepath.Glob(filepath.Join(r.Directory, "*.etl"))
+	return len(files) > 0
 }
 
 func PrepareRecording(ctx context.Context, tools string, r *recording.Recording, log func(string)) error {
-	if r.Engine == "netsh" {
-		_, rawErr := os.Stat(filepath.Join(r.Directory, "capture.etl"))
-		if rawErr == nil || len(r.CaptureFiles) == 0 {
-			collectNetshDiagnostics(ctx, r.Directory, r.Port, run)
-			return prepareNetsh(ctx, tools, r, run, recording.Prepare, log)
-		}
+	if err := EnsureCapture(ctx, tools, r, log); err != nil {
+		return err
 	}
 	return recording.Prepare(ctx, filepath.Join(tools, "tshark.exe"), r)
 }
@@ -163,6 +156,11 @@ func prepareNetsh(ctx context.Context, tools string, r *recording.Recording, exe
 		return fmt.Errorf("保存端口抓包失败，原始文件已保留：%w", err)
 	}
 	r.CaptureFiles = []string{"traffic.pcapng"}
+	if prepare == nil {
+		r.Status = "saved"
+		r.Error = ""
+		return r.Save()
+	}
 	if err := processingStage(r.Directory, "重组 TCP 并生成回放文件", log, func() error { return prepare(ctx, filepath.Join(tools, "tshark.exe"), r) }); err != nil {
 		return fmt.Errorf("TCP 完整性整理失败，原始 ETL 已保留：%w", err)
 	}

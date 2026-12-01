@@ -16,6 +16,10 @@ jobs:
           go-version-file: go.mod
       - run: go test -race -count=1 ./...
       - run: go vet ./...
+      - name: Verify continuous system capture file rotation
+        env:
+          POSITION_TCP_SYSTEM_ROTATION: '1'
+        run: go test -v ./internal/capture -run '^TestSystemTraceRotation$' -count=1 -timeout=4m
       - name: Native desktop smoke test
         shell: pwsh
         run: |
