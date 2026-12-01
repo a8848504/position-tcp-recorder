@@ -22,8 +22,15 @@ func CanPrepare(r recording.Recording) bool {
 	if len(r.CaptureFiles) > 0 {
 		return true
 	}
-	files, _ := filepath.Glob(filepath.Join(r.Directory, "*.etl"))
-	return len(files) > 0
+	for _, pattern := range []string{"*.etl", "capture*.pcapng"} {
+		files, _ := filepath.Glob(filepath.Join(r.Directory, pattern))
+		for _, path := range files {
+			if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func PrepareRecording(ctx context.Context, tools string, r *recording.Recording, log func(string)) error {

@@ -78,6 +78,9 @@ func TestDumpcapRollPublishesOnlyClosedFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !CanPrepare(*r) {
+		t.Fatal("saved dumpcap part cannot be selected for analysis")
+	}
 	if len(r.RawFiles) != 1 || r.RawFiles[0] != first {
 		t.Fatal("published the active file", r.RawFiles)
 	}
